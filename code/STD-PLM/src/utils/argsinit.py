@@ -16,6 +16,8 @@ def AddModelArgs(parser):
 
     parser.add_argument("--node_embedding", action="store_true")
 
+    parser.add_argument("--adaptive_node_time_token", action="store_true")
+
     parser.add_argument("--time_token", action="store_true")
 
 

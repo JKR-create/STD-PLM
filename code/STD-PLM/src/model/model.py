@@ -189,13 +189,74 @@ class Node2Token(nn.Module):
         return out
 
 
+class AdaptiveNodeTimeTokenizer(nn.Module):
+    def __init__(self, sample_len, features, node_emb_dim, emb_dim, tim_dim, dropout, use_node_embedding):
+        super().__init__()
+
+        in_features = sample_len * features * 2
+        self.use_node_embedding = use_node_embedding
+
+        identity_features = tim_dim
+        if use_node_embedding:
+            identity_features += node_emb_dim
+
+        self.traffic_fc = nn.Sequential(
+            nn.Linear(in_features, emb_dim),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(emb_dim, emb_dim),
+        )
+        self.identity_fc = nn.Sequential(
+            nn.Linear(identity_features, emb_dim),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(emb_dim, emb_dim),
+        )
+
+        fusion_dim = emb_dim * 3
+        self.gate_fc = nn.Linear(fusion_dim, emb_dim)
+        self.delta_fc = nn.Sequential(
+            nn.Linear(fusion_dim, emb_dim),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(emb_dim, emb_dim),
+        )
+        self.residual_bias = nn.Parameter(torch.zeros(1, 1, emb_dim))
+        self.last_gate = None
+
+        nn.init.constant_(self.gate_fc.bias, -2.0)
+        nn.init.zeros_(self.delta_fc[-1].weight)
+        nn.init.zeros_(self.delta_fc[-1].bias)
+
+    def forward(self, base_token, x, te, ne, mask):
+        B, N, _ = x.shape
+
+        mask = mask.permute(0, 2, 1, 3).contiguous().view(B, N, -1)
+        traffic_state = torch.concat((x, mask), dim=-1)
+        traffic_token = self.traffic_fc(traffic_state)
+
+        identity_state = te[:, -1:, :].repeat(1, N, 1)
+        if self.use_node_embedding:
+            ne = torch.unsqueeze(ne, dim=0).repeat(B, 1, 1)
+            identity_state = torch.concat((identity_state, ne), dim=-1)
+        identity_token = self.identity_fc(identity_state)
+
+        fusion = torch.concat((base_token, traffic_token, identity_token), dim=-1)
+        gate = torch.sigmoid(self.gate_fc(fusion))
+        delta = self.delta_fc(fusion) + self.residual_bias
+        self.last_gate = gate
+
+        return base_token + gate * delta
+
+
 class STALLM(nn.Module):
     def __init__(self,basemodel,sample_len, output_len,\
                  input_dim , output_dim , 
                   node_emb_dim , sag_dim, sag_tokens, \
                  adj_mx = None, dis_mx = None , use_node_embedding = True,\
                  use_timetoken = True, use_sandglassAttn = True, \
-                 dropout = 0, trunc_k = 16, t_dim = 64,wo_conloss=False):
+                 dropout = 0, trunc_k = 16, t_dim = 64,wo_conloss=False,
+                 use_adaptive_node_time_token=False):
         super().__init__()
 
         self.topological_sort_node = True
@@ -224,6 +285,18 @@ class STALLM(nn.Module):
         self.spatialTokenizer =  Node2Token(sample_len=sample_len,features=input_dim,node_emb_dim=node_emb_dim,\
                                             emb_dim=self.emb_dim, \
                                             tim_dim=tim_dim,dropout=dropout,use_node_embedding=use_node_embedding)
+
+        self.use_adaptive_node_time_token = use_adaptive_node_time_token
+        if use_adaptive_node_time_token:
+            self.adaptiveNodeTimeTokenizer = AdaptiveNodeTimeTokenizer(
+                sample_len=sample_len,
+                features=input_dim,
+                node_emb_dim=node_emb_dim,
+                emb_dim=self.emb_dim,
+                tim_dim=tim_dim,
+                dropout=dropout,
+                use_node_embedding=use_node_embedding,
+            )
 
         self.out_mlp = DecodingLayer(input_dim=output_dim*sample_len, \
                                      emb_dim=self.emb_dim, \
@@ -261,6 +334,8 @@ class STALLM(nn.Module):
 
         # spatial token
         spatial_token = self.spatialTokenizer(x,te,ne,mask)
+        if self.use_adaptive_node_time_token:
+            spatial_token = self.adaptiveNodeTimeTokenizer(spatial_token, x, te, ne, mask)
         if self.topological_sort_node:
             spatial_token = spatial_token[:,self.node_order,:]
 
@@ -363,5 +438,4 @@ class STALLM(nn.Module):
     # model.save('test.pth')
 
     # model.load('test.pth')
-
 
