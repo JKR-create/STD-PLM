@@ -17,6 +17,10 @@ def AddModelArgs(parser):
     parser.add_argument("--node_embedding", action="store_true")
 
     parser.add_argument("--adaptive_node_time_token", action="store_true")
+    parser.add_argument("--multiscale_residual_decoder", action="store_true",
+                        help="refine forecasts from multi-scale traffic trend and residual states")
+    parser.add_argument("--save_best_during_training", action="store_true",
+                        help="persist the best validation checkpoint immediately")
 
     parser.add_argument("--time_token", action="store_true")
 
@@ -85,6 +89,9 @@ def AddTrainArgs(parser):
 def InitArgs():
     parser = argparse.ArgumentParser()
 
+    parser.add_argument("--seed", default=None, type=int,
+                        help="random seed for reproducible experiments")
+
     parser.add_argument("--desc", default='phi2_s_token', type=str,
                             help="description")
     
@@ -98,6 +105,14 @@ def InitArgs():
     parser.add_argument("--nni" , action="store_true")
 
     parser.add_argument("--save_result" , action="store_true")
+    parser.add_argument("--save_validation_result", action="store_true",
+                        help="export validation predictions after selecting the best checkpoint")
+    parser.add_argument("--validation_selection_fraction", default=1.0, type=float,
+                        help="chronological fraction of validation data used for model selection")
+    parser.add_argument("--save_calibration_result", action="store_true",
+                        help="export the held-out chronological validation tail")
+    parser.add_argument("--benchmark_efficiency", action="store_true",
+                        help="measure test-loader inference latency and peak CUDA memory")
 
     parser.add_argument("--few_shot" , default=1, type=float)
 

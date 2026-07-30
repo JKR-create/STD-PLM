@@ -1,67 +1,143 @@
-# STD-PLM PeMS04/PeMS08 Reproduction Notes
+# MCC-STD PeMS04/PeMS08 Reproduction
 
-Date: 2026-07-06
+## 1. Data
 
-## Code And Data
+Expected files:
 
-- Official code was downloaded from `Hyheng/STD-PLM` as a ZIP archive because Git for Windows cannot check out four zero-shot scripts whose filenames contain `<`.
-- Skipped Windows-incompatible files:
-  - `code/STD-PLM/scripts/pems03<-PEMS07.sh`
-  - `code/STD-PLM/scripts/pems04<-PEMS08.sh`
-  - `code/STD-PLM/scripts/pems07<-PEMS03.sh`
-  - `code/STD-PLM/scripts/pems08<-PEMS04.sh`
-- Prediction scripts and PeMS04/PeMS08 data were extracted successfully.
-- Data used:
-  - `STD-PLM/data/traffic/PEMS04/PEMS04.npz`
-  - `STD-PLM/data/traffic/PEMS04/PEMS04.csv`
-  - `STD-PLM/data/traffic/PEMS08/PEMS08.npz`
-  - `STD-PLM/data/traffic/PEMS08/PEMS08.csv`
+```text
+data/traffic/PEMS04/PEMS04.npz
+data/traffic/PEMS04/PEMS04.csv
+data/traffic/PEMS08/PEMS08.npz
+data/traffic/PEMS08/PEMS08.csv
+```
 
-## Environment
+Only the flow channel is used. Each sample uses 12 historical 5-minute steps to predict the next 12 steps.
 
-- Conda environment: `t-gcn1.0`
-- Python: 3.9
-- GPU: NVIDIA GeForce RTX 4060 Laptop GPU
-- PyTorch: `2.7.1+cu118`
-- Key packages pinned for compatibility with the official code:
-  - `ms-swift==2.6.1`
-  - `transformers==4.47.1`
-  - `peft==0.12.0`
-  - `numpy==1.26.4`
-  - `tokenizers==0.21.4`
-  - `modelscope==1.37.1`
+## 2. Environment
 
-## Local Compatibility Fixes
+The completed experiments used:
 
-- `code/STD-PLM/src/main.py`: made `nni` optional because official prediction scripts do not use `--nni`.
-- `code/STD-PLM/src/utils/utils.py`: changed log timestamp format from `YYYY-MM-DD HH:MM:SS` to `YYYYMMDD_HHMMSS`, because `:` is illegal in Windows directory names.
+```text
+Python 3.9
+PyTorch 2.7.1+cu118
+CUDA 11.8
+NVIDIA GeForce RTX 4060 Laptop GPU
+ms-swift 2.6.1
+transformers 4.47.1
+peft 0.12.0
+numpy 1.26.4
+tokenizers 0.21.4
+modelscope 1.37.1
+```
 
-## Verification Runs
+The local Conda environment is named `t-gcn1.0`.
 
-- PeMS04 smoke test: 1 epoch, batch 2, completed train/validation/test.
-- PeMS04 diagnosis: 2 epochs, batch 64, failed during validation with CUDA out-of-memory on the 8GB GPU.
-- PeMS04 diagnosis: 2 epochs, batch 32, completed train/validation/test.
+## 3. Strict Protocol
 
-## Full Run
+- Random seed: 2026
+- Train/validation/test ratio: 6:2:2
+- Validation selection fraction: 0.5
+- Effective chronological stages: 60% train, 10% model selection, 10% calibration, 20% test
+- Batch size: 32
+- Learning rate: `5e-4`
+- Weight decay: 0
+- Maximum epochs: 500
+- Early-stopping patience: 80
+- GPT-2 layers: 3
+- LoRA and LayerNorm training enabled
+- Time embedding: 64
+- Node embedding: 64
+- Dropout: 0.05
+- Fixed candidate fusion weight: 0.5
+- Calibration estimator: node-horizon median residual
 
-Full reproduction is launched with batch 32 to fit the local 8GB GPU while preserving other official settings.
+The baseline and candidate are trained independently. The candidate enables:
 
-Launcher:
+```text
+--adaptive_node_time_token
+--multiscale_residual_decoder
+```
+
+The test set is not used for checkpoint selection, fusion-weight fitting or residual calibration.
+
+## 4. Train
+
+From the repository root:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\code\STD-PLM\run_full_pems04_pems08_bs32.ps1
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\code\STD-PLM\run_strict_paper_experiments.ps1
 ```
 
 The launcher runs:
 
-1. PeMS04, `epoch=500`, `batch_size=32`
-2. PeMS08, `epoch=500`, `batch_size=32`
+1. PeMS08 baseline
+2. PeMS08 multiscale candidate
+3. PeMS04 baseline
+4. PeMS04 multiscale candidate
 
-Run logs:
+Completed runs are detected from their checkpoint, calibration cache and test cache, so rerunning the launcher skips finished jobs.
 
-- Wrapper summaries: `STD-PLM/code/STD-PLM/run_logs/`
-- Official experiment logs/checkpoints: `STD-PLM/code/STD-PLM/logs/`
+## 5. Analyze
 
-The active launcher PID is stored at:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\code\STD-PLM\finalize_strict_paper_results.ps1
+```
 
-- `STD-PLM/code/STD-PLM/run_logs/full_bs32_run.pid`
+Outputs:
+
+```text
+code/STD-PLM/results/strict_paper_analysis_pems04.json
+code/STD-PLM/results/strict_paper_analysis_pems08.json
+```
+
+The analysis reports:
+
+- baseline, candidate, fixed-fusion and calibrated metrics;
+- 12-step MAE;
+- signed and absolute error correlation;
+- pointwise candidate win rate and opposite-error-sign fraction;
+- improved-node fraction;
+- approximately 24-hour circular moving-block bootstrap;
+- exact complete-block sign-flip test.
+
+## 6. Efficiency
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\code\STD-PLM\benchmark_strict_efficiency.ps1
+```
+
+The benchmark uses batch size 32, three warm-up batches and twenty measured batches. Reported latency and peak memory are single-model measurements.
+
+## 7. Figures
+
+```powershell
+conda run -n t-gcn1.0 python .\paper\make_submission_figures.py
+```
+
+The script reads strict JSON results and prediction caches, then creates:
+
+- editable SVG;
+- PDF with selectable text;
+- 600 dpi RGB TIFF;
+- 300 dpi PNG preview;
+- panel-level CSV source data.
+
+## 8. Tests
+
+```powershell
+conda run -n t-gcn1.0 python -m pytest -q
+```
+
+The focused tests cover the adaptive tokenizer, multiscale residual decoder, fixed complementary fusion, node-horizon calibration and chronological validation split.
+
+## 9. Final Metrics
+
+| Dataset | Baseline MAE | MCC-STD MAE | Relative gain |
+|---|---:|---:|---:|
+| PeMS04 | 18.0298 | 17.7669 | 1.46% |
+| PeMS08 | 13.2212 | 13.0084 | 1.61% |
+
+These are fixed-seed results. They should not be presented as mean and standard deviation over repeated training runs.

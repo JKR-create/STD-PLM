@@ -19,8 +19,20 @@ except ImportError:
     nni = None
 import random
 import string
+import time
 
 random_str = lambda : ''.join(random.sample(string.ascii_letters + string.digits, 6))
+
+
+def set_random_seed(seed):
+    if seed is None:
+        return
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step : bool):
     if need_step:
@@ -78,7 +90,7 @@ def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step :
 
     return loss_item
 
-def TestEpoch(loader, model,  prompt_prefix, scaler, save=False):
+def TestEpoch(loader, model, prompt_prefix, scaler, save=False, result_name="test.npz"):
     
 
     with torch.no_grad():
@@ -137,9 +149,50 @@ def TestEpoch(loader, model,  prompt_prefix, scaler, save=False):
             mae_pred, rmse_pred, mape_pred, _,_ = cal_metrics(predicts=predicts[:,:args.sample_len],targets=targets[:,:args.sample_len],eval_mask=eval_mask)
 
     if save:
-        np.savez(os.path.join(LOG_DIR,'test.npz'),targets=targets.cpu().numpy(),predicts=predicts.cpu().numpy(),mask=eval_masks.cpu().numpy())
+        np.savez(
+            os.path.join(LOG_DIR, result_name),
+            targets=targets.cpu().numpy(),
+            predicts=predicts.cpu().numpy(),
+            mask=eval_masks.cpu().numpy(),
+        )
 
     return mae_recon, rmse_recon, mape_recon, mae_pred, rmse_pred, mape_pred
+
+
+def BenchmarkInference(loader, model, prompt_prefix, warmup_batches=3, measure_batches=20):
+    """Measure model-only latency and peak CUDA memory on a fixed loader prefix."""
+    model.eval()
+    measured = []
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
+    with torch.no_grad():
+        for batch_index, (input, target, timestamp, cond_mask, ob_mask) in enumerate(loader):
+            if batch_index >= warmup_batches + measure_batches:
+                break
+            B, T, N, F = input.shape
+            input = torch.where(cond_mask == 0, 0, input)
+            input = input.permute(0, 2, 1, 3).contiguous().view(B, N, -1)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            started = time.perf_counter()
+            model(input, timestamp, prompt_prefix, cond_mask)
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            if batch_index >= warmup_batches:
+                measured.append((time.perf_counter() - started) * 1000.0)
+    result = {
+        "warmup_batches": warmup_batches,
+        "measured_batches": len(measured),
+        "mean_batch_latency_ms": float(np.mean(measured)) if measured else None,
+        "median_batch_latency_ms": float(np.median(measured)) if measured else None,
+        "peak_cuda_memory_mb": float(torch.cuda.max_memory_allocated() / (1024 ** 2))
+        if torch.cuda.is_available() else None,
+        "cuda_available": bool(torch.cuda.is_available()),
+    }
+    with open(os.path.join(LOG_DIR, "efficiency_runtime.json"), "w", encoding="utf-8") as handle:
+        import json
+        json.dump(result, handle, ensure_ascii=False, indent=2)
+    return result
 
 
 
@@ -191,6 +244,8 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
                 patience_count = 0
                 best_loss = val_loss
                 best_model = copy.deepcopy(model.grad_state_dict())
+                if args.save_best_during_training:
+                    model.save(modelpath)
             else :
                 patience_count += 1
             
@@ -228,8 +283,13 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
 
     
     model.load_state_dict(best_model,strict=False)
+    model.save(modelpath)
 
     mae_recon, rmse_recon, mape_recon, mae_pred, rmse_pred, mape_pred = TestEpoch(test_loader,model,prompt_prefix,scaler,save=args.save_result)
+
+    if args.benchmark_efficiency:
+        runtime = BenchmarkInference(test_loader, model, prompt_prefix)
+        mylogger.info(f"[Efficiency] {runtime}")
 
     if args.task in ['all','imputation']:
     
@@ -238,6 +298,38 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
     if args.task in ['all','prediction']:
     
         mylogger.info(f"[Test][prediction] best model mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")   
+
+    if args.save_validation_result:
+        _, _, _, val_mae, val_rmse, val_mape = TestEpoch(
+            val_loader,
+            model,
+            prompt_prefix,
+            scaler,
+            save=True,
+            result_name="validation.npz",
+        )
+        mylogger.info(
+            f"[Validation][prediction] best model mae:{val_mae} "
+            f"rmse:{val_rmse} mape:{val_mape}"
+        )
+
+    if args.save_calibration_result:
+        if calibration_loader is None:
+            raise ValueError(
+                "--save_calibration_result requires --validation_selection_fraction < 1"
+            )
+        _, _, _, calibration_mae, calibration_rmse, calibration_mape = TestEpoch(
+            calibration_loader,
+            model,
+            prompt_prefix,
+            scaler,
+            save=True,
+            result_name="calibration.npz",
+        )
+        mylogger.info(
+            f"[Calibration][prediction] best model mae:{calibration_mae} "
+            f"rmse:{calibration_rmse} mape:{calibration_mape}"
+        )
 
     draw_loss_line(train_loss_line,val_loss_line,os.path.join(LOG_DIR,'loss.png'))
 
@@ -256,6 +348,7 @@ def getllm(args):
 if __name__ == '__main__':
     
     args = InitArgs()
+    set_random_seed(args.seed)
 
     output_len = args.predict_len
     window_size = args.sample_len + args.predict_len
@@ -275,14 +368,15 @@ if __name__ == '__main__':
 
     basemodel = getllm(args)
 
-    train_loader, val_loader, test_loader,\
+    train_loader, val_loader, calibration_loader, test_loader,\
            scaler,  node_num, features , \
            adj_mx, distance_mx = load_data(dataset=args.dataset, batch_size=args.batch_size, sample_len= args.sample_len, output_len = output_len, window_size = window_size,\
                                            input_dim = args.input_dim, output_dim = args.output_dim,\
                                            train_ratio = args.train_ratio, val_ratio = args.val_ratio, \
                                             data_path = args.data_path , adj_path = args.adj_filename, \
                                             target_strategy = args.target_strategy, \
-                                           few_shot = args.few_shot, node_shuffle_seed = args.node_shuffle_seed)
+                                           few_shot = args.few_shot, node_shuffle_seed = args.node_shuffle_seed,
+                                           validation_selection_fraction=args.validation_selection_fraction)
     #distance_mx = cal_shortest_path_length(adj_mx, distance_mx)
 
     prompt_prefix = None
@@ -311,10 +405,11 @@ if __name__ == '__main__':
                     input_dim = args.input_dim , output_dim = args.output_dim , \
                      node_emb_dim=args.node_emb_dim , \
                     sag_dim = args.sag_dim, sag_tokens = args.sag_tokens, \
-                     adj_mx = adj_mx, dis_mx = distance_mx, \
+                    adj_mx = adj_mx, dis_mx = distance_mx, \
                     use_node_embedding = args.node_embedding ,use_timetoken= args.time_token, \
                     use_sandglassAttn = args.sandglassAttn, dropout = args.dropout, trunc_k = args.trunc_k, t_dim = args.t_dim,wo_conloss=args.wo_conloss, \
-                    use_adaptive_node_time_token=args.adaptive_node_time_token).cuda()
+                    use_adaptive_node_time_token=args.adaptive_node_time_token, \
+                    use_multiscale_residual_decoder=args.multiscale_residual_decoder).cuda()
     
     if not args.from_pretrained_model is None:
         model.load(args.from_pretrained_model)

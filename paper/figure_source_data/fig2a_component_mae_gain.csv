@@ -1,0 +1,7 @@
+﻿dataset,method,mae_gain
+PeMS04,Candidate,-0.16753387
+PeMS08,Candidate,-0.16305065
+PeMS04,Fixed fusion,0.22013474
+PeMS08,Fixed fusion,0.18227196
+PeMS04,MCC-STD,0.26290894
+PeMS08,MCC-STD,0.21278858

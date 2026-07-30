@@ -1,0 +1,44 @@
+{
+  "dataset": "PeMS08",
+  "parameter_summary": {
+    "STD-PLM baseline": {
+      "total_params_m": 66.15,
+      "trainable_params_m": 3.13
+    },
+    "multiscale path": {
+      "total_params_m": 71.63,
+      "trainable_params_m": 8.61
+    },
+    "dual path": {
+      "total_params_m": 137.77,
+      "trainable_params_m": 11.74
+    }
+  },
+  "training_log": {
+    "log_exists": false
+  },
+  "runtime_benchmarks": [
+    {
+      "path": "D:\\codex\\STD-PLM\\STD-PLM\\code\\STD-PLM\\logs\\20260728_222203_efficiency_paper_strict_PEMS08_baseline_seed2026_huG7P3\\efficiency_runtime.json",
+      "runtime_exists": true,
+      "warmup_batches": 3,
+      "measured_batches": 20,
+      "mean_batch_latency_ms": 77.01083000000038,
+      "median_batch_latency_ms": 77.02035000000151,
+      "peak_cuda_memory_mb": 3486.15283203125,
+      "cuda_available": true
+    },
+    {
+      "path": "D:\\codex\\STD-PLM\\STD-PLM\\code\\STD-PLM\\logs\\20260728_222244_efficiency_paper_strict_PEMS08_multiscale_seed2026_huG7P3\\efficiency_runtime.json",
+      "runtime_exists": true,
+      "warmup_batches": 3,
+      "measured_batches": 20,
+      "mean_batch_latency_ms": 86.19449500000015,
+      "median_batch_latency_ms": 85.70680000000053,
+      "peak_cuda_memory_mb": 3545.37255859375,
+      "cuda_available": true
+    }
+  ],
+  "missing_runtime_metrics": [],
+  "status": "complete"
+}

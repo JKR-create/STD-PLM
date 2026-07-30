@@ -8,6 +8,58 @@ import numpy as np
 from model.position import PositionalEncoding
 
 
+class NodeHorizonComplementaryFusion(nn.Module):
+    """Fuse complementary forecasts with validation-calibrated node-horizon bias."""
+
+    def __init__(
+        self,
+        node_count,
+        output_len,
+        output_dim=1,
+        candidate_weight=0.5,
+        node_horizon_bias=None,
+    ):
+        super().__init__()
+        if not 0.0 <= candidate_weight <= 1.0:
+            raise ValueError("candidate_weight must be between 0 and 1")
+        output_size = output_len * output_dim
+        self.register_buffer(
+            "candidate_weight", torch.tensor(float(candidate_weight), dtype=torch.float32)
+        )
+        if node_horizon_bias is None:
+            node_horizon_bias = torch.zeros(1, node_count, output_size)
+        else:
+            node_horizon_bias = torch.as_tensor(node_horizon_bias, dtype=torch.float32)
+            node_horizon_bias = node_horizon_bias.reshape(1, node_count, output_size)
+        self.register_buffer("node_horizon_bias", node_horizon_bias)
+
+    def forward(self, baseline_prediction, candidate_prediction):
+        if baseline_prediction.shape != candidate_prediction.shape:
+            raise ValueError("Complementary predictions must have the same shape")
+        if baseline_prediction.shape[1:] != self.node_horizon_bias.shape[1:]:
+            raise ValueError("Prediction shape does not match calibration shape")
+        fused = baseline_prediction + self.candidate_weight * (
+            candidate_prediction - baseline_prediction
+        )
+        return fused + self.node_horizon_bias
+
+
+class ComplementaryDualPathModel(nn.Module):
+    """Run vanilla and adaptive multi-scale paths before calibrated fusion."""
+
+    def __init__(self, baseline_path, multiscale_path, fusion):
+        super().__init__()
+        self.baseline_path = baseline_path
+        self.multiscale_path = multiscale_path
+        self.fusion = fusion
+
+    def forward(self, *args, **kwargs):
+        baseline_prediction, baseline_losses = self.baseline_path(*args, **kwargs)
+        multiscale_prediction, multiscale_losses = self.multiscale_path(*args, **kwargs)
+        prediction = self.fusion(baseline_prediction, multiscale_prediction)
+        return prediction, list(baseline_losses) + list(multiscale_losses)
+
+
 class DecodingLayer(nn.Module):
 
     def __init__(self, input_dim ,emb_dim, output_dim):
@@ -26,6 +78,55 @@ class DecodingLayer(nn.Module):
         out = self.fc(llm_hidden)
 
         return out
+
+
+class MultiScaleResidualDecoder(nn.Module):
+    """Refine forecasts from short-, medium-, and full-history traffic states."""
+
+    def __init__(
+        self,
+        sample_len,
+        input_dim,
+        output_len,
+        output_dim,
+        dropout=0.0,
+        hidden_dim=96,
+    ):
+        super().__init__()
+        if sample_len < 6:
+            raise ValueError("MultiScaleResidualDecoder requires sample_len >= 6")
+
+        self.sample_len = sample_len
+        self.input_dim = input_dim
+        feature_dim = input_dim * 6
+        self.residual_mlp = nn.Sequential(
+            nn.LayerNorm(feature_dim),
+            nn.Linear(feature_dim, hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, output_len * output_dim),
+        )
+        self.horizon_gate = nn.Parameter(torch.zeros(1, 1, output_len * output_dim))
+
+        nn.init.zeros_(self.residual_mlp[-1].weight)
+        nn.init.zeros_(self.residual_mlp[-1].bias)
+
+    def forward(self, base_prediction, history):
+        batch_size, node_count, _ = history.shape
+        sequence = history.view(
+            batch_size, node_count, self.sample_len, self.input_dim
+        )
+        recent = sequence[:, :, -1, :]
+        mean_3 = sequence[:, :, -3:, :].mean(dim=2)
+        mean_6 = sequence[:, :, -6:, :].mean(dim=2)
+        mean_all = sequence.mean(dim=2)
+        local_residual = recent - mean_3
+        medium_trend = mean_3 - mean_6
+        features = torch.concat(
+            (recent, mean_3, mean_6, mean_all, local_residual, medium_trend), dim=-1
+        )
+        residual = self.residual_mlp(features)
+        return base_prediction + torch.sigmoid(self.horizon_gate) * residual
 
 class TimeEmbedding(nn.Module):
 
@@ -256,7 +357,8 @@ class STALLM(nn.Module):
                  adj_mx = None, dis_mx = None , use_node_embedding = True,\
                  use_timetoken = True, use_sandglassAttn = True, \
                  dropout = 0, trunc_k = 16, t_dim = 64,wo_conloss=False,
-                 use_adaptive_node_time_token=False):
+                 use_adaptive_node_time_token=False,
+                 use_multiscale_residual_decoder=False):
         super().__init__()
 
         self.topological_sort_node = True
@@ -274,6 +376,15 @@ class STALLM(nn.Module):
         self.sample_len = sample_len
         self.output_len = output_len
         self.sag_tokens = sag_tokens
+        self.use_multiscale_residual_decoder = use_multiscale_residual_decoder
+        if use_multiscale_residual_decoder:
+            self.multiscaleResidualDecoder = MultiScaleResidualDecoder(
+                sample_len=sample_len,
+                input_dim=input_dim,
+                output_len=output_len,
+                output_dim=output_dim,
+                dropout=dropout,
+            )
 
 
         self.use_sandglassAttn = use_sandglassAttn
@@ -387,6 +498,8 @@ class STALLM(nn.Module):
         s_state = self.layer_norm(s_state)
 
         out = self.out_mlp(s_state)
+        if self.use_multiscale_residual_decoder:
+            out = self.multiscaleResidualDecoder(out, x)
 
         return out, other_loss
 

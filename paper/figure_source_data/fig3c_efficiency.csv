@@ -1,0 +1,5 @@
+﻿dataset,model,mean_batch_latency_ms,peak_cuda_memory_mb
+PeMS04,Baseline,80.12319500,5089.07275391
+PeMS04,Candidate,94.49536500,5160.51318359
+PeMS08,Baseline,77.01083000,3486.15283203
+PeMS08,Candidate,86.19449500,3545.37255859

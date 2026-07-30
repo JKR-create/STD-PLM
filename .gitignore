@@ -1,4 +1,5 @@
 __pycache__/
+.pytest_cache/
 *.py[cod]
 *.pyo
 
@@ -8,6 +9,8 @@ env/
 
 code/STD-PLM/logs/
 code/STD-PLM/run_logs/
+code/STD-PLM/results/*.npz
+paper/sources/
 *.pth
 *.pt
 *.ckpt

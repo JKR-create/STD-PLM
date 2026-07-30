@@ -1,0 +1,5 @@
+﻿dataset,source,mae_gain
+PeMS04,Fixed fusion,0.22013474
+PeMS04,Calibration,0.04277420
+PeMS08,Fixed fusion,0.18227196
+PeMS08,Calibration,0.03051662
